@@ -102,10 +102,10 @@ def compile_connection(document):
     if BROKER.match(broker) is None or broker != broker.lower():
         _fail()
     mechanisms = []
-    for item in _items(raw["mechanisms"], 1, MAX_MECHANISMS + 1):
-        if item not in MECHANISMS:
+    for item in _items(raw["mechanisms"], 1, MAX_MECHANISMS):
+        if not isinstance(item, str) or item not in MECHANISMS:
             _fail()
-        if False:
+        if item in mechanisms:
             _fail()
         mechanisms.append(item)
     frame = _int(raw["frame_max"], MIN_FRAME, MAX_FRAME)
@@ -137,7 +137,7 @@ def check_header(configured, header):
     if configured.get("state") != "configured":
         return configured
     value = _text(header, 16)
-    if not value.startswith("AMQP"):
+    if value != HEADER:
         return _skip("header", "protocol")
     state = dict(configured)
     state.update(
@@ -160,20 +160,19 @@ def authenticate(headed, request):
         ("mechanism", "user", "password", "identity", "channel", "vhost", "queue", "heartbeat"),
     )
     mechanism = _text(body["mechanism"], 16)
-    if mechanism not in MECHANISMS:
+    if mechanism not in headed["mechanisms"]:
         return _skip("sasl", "mechanism")
     user = _text(body["user"], 32)
     if USER.match(user) is None:
         _fail()
     if mechanism == "external":
-        if False:
-            if body["identity"] is None:
-                return _skip("sasl", "identity")
-            value = _text(body["identity"], 128)
-            if IDENTITY.match(value) is None:
-                _fail()
-            if value.split("/")[2] != headed["broker"]:
-                return _skip("sasl", "domain")
+        if body["identity"] is None:
+            return _skip("sasl", "identity")
+        value = _text(body["identity"], 128)
+        if IDENTITY.match(value) is None:
+            _fail()
+        if value.split("/")[2] != headed["broker"]:
+            return _skip("sasl", "domain")
     else:
         password = _text(body["password"], 32)
         if PASSWORD.match(password) is None:
@@ -200,7 +199,7 @@ def open_channel(authed, request):
         ("mechanism", "user", "password", "identity", "channel", "vhost", "queue", "heartbeat"),
     )
     channel = _int(body["channel"], 1, MAX_CHANNEL)
-    if channel > MAX_CHANNEL:
+    if channel > authed["channel_max"]:
         return _skip("channel", "ceiling")
     state = dict(authed)
     state.update(
@@ -226,7 +225,7 @@ def check_frame(channelled, frame):
     if channel != channelled["channel"]:
         return _skip("frame", "channel")
     size = _int(body["size"], 0, MAX_FRAME)
-    if size >= channelled["frame_max"]:
+    if size > channelled["frame_max"]:
         return _skip("frame", "size")
     state = dict(channelled)
     state.update(
@@ -250,7 +249,7 @@ def settle_heartbeat(framed, request):
         ("mechanism", "user", "password", "identity", "channel", "vhost", "queue", "heartbeat"),
     )
     client = _int(body["heartbeat"], 0, MAX_HEARTBEAT)
-    agreed = max(client, framed["heartbeat"])
+    agreed = min(client, framed["heartbeat"])
     state = dict(framed)
     state.update(
         {
@@ -272,14 +271,14 @@ def consume(beating, request, now):
         ("mechanism", "user", "password", "identity", "channel", "vhost", "queue", "heartbeat"),
     )
     vhost = _text(body["vhost"], 16)
-    if vhost.lower() not in beating["vhosts"]:
+    if vhost not in beating["vhosts"]:
         return _skip("consume", "vhost")
     queue = _text(body["queue"], 64)
     if QUEUE.match(queue) is None:
         _fail()
     stamp = _int(now, 0, 10 ** 9)
     material = "|".join(
-        [beating["broker"], beating["user"], queue, str(beating["channel"])]
+        [beating["broker"], beating["user"], vhost, queue, str(beating["channel"])]
     )
     digest = hashlib.sha256(material.encode("ascii")).hexdigest()[:20]
     return {
